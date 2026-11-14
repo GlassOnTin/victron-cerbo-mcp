@@ -45,7 +45,7 @@ def _password() -> str | None:
 
 async def main() -> int:
     logging.disable(logging.CRITICAL)
-    os.environ.setdefault("VICTRON_HOST", "192.168.0.208")
+    os.environ.setdefault("VICTRON_HOST", "venus.local")
     os.environ["VICTRON_READ_ONLY"] = "true"
     if not os.environ.get("CERBO_MQTT_PASSWORD"):
         os.environ["CERBO_MQTT_PASSWORD"] = _password() or ""

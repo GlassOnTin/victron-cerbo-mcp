@@ -24,17 +24,17 @@ dbus-mqtt-grid / ESS Assistant chain commissioned 2026-05-07.
                               │             │                 │   │  ─VE.Bus port 2: Cerbo VE.Bus     │   (192.168.0.234)
                               │       [Pi 4 "grid-meter"]     │   │  ─AC-out: freezers, lighting,     │
                               │       (grid-meter.local       │   │           DC MPPT 150/35           │
-                              │        wlan0, DHCP-reserved   │   │                                    │
-                              │        to 192.168.0.99)       │   │                                    │
+                              │        wlan0 192.168.0.237,   │   │                                    │
+                              │        DHCP pin on router .1) │   │                                    │
                               │             │                 │   │  ─DC: ECO-Worthy 48V 100Ah LFP    │
                               │       MQTT/TLS over WiFi      │   │           BMS on CAN              │
                               │             │                 │   └────────────┬───────────────────────┘
                               │             ▼                 │                │ VE.Bus
                               │      [Cerbo GX broker]        │                │
-                              │      192.168.0.208            │                │
+                              │      192.168.0.223            │                │
                               │      (dbus-flashmq)           │   ┌────────────┴───────────────────────┐
                               │             │                 │   │  [Cerbo GX]                        │
-                              │       MQTT loopback           │   │  192.168.0.208                     │
+                              │       MQTT loopback           │   │  192.168.0.223                     │
                               │             ▼                 │   │  Venus OS Large 3.80~14            │
                               │      [dbus-mqtt-grid]         │   │  hostname: einstein                │
                               │      /service/dbus-mqtt-grid  │   └─────────────────────────────────────┘
@@ -55,17 +55,71 @@ dbus-mqtt-grid / ESS Assistant chain commissioned 2026-05-07.
   ─────────────────────────────────────────────────────────────
 ```
 
+## Network change — 2026-10-07 router swap (garage box = GL-MT6000 "Flint 2")
+
+The GL-MT6000 (hostname `UpperPiano`, 192.168.0.4) now serves the garage
+AP/roaming role and broadcasts the EasyMesh SSIDs `UpperPeas2` (2.4 GHz,
+`ra0`) / `UpperPeas5` (5 GHz, `rax0`). DHCP + DNS stay on 192.168.0.1
+(GL-BE14000): its dnsmasq pool is 192.168.0.100–.249 with 12 h leases
+(verified 2026-10-07 — the new Cerbo/Pi-4 addresses came from that pool).
+Subnet unchanged.
+
+What moved, and what was re-pointed:
+
+| Item | Before | After |
+|---|---|---|
+| Cerbo IP | 192.168.0.208 (FritzBox-era pin) | **192.168.0.223** (fresh DHCP lease) |
+| Pi 4 IP | 192.168.0.99 (FritzBox reservation) | **192.168.0.237** (fresh DHCP lease) |
+| Pi 5 IP | 192.168.0.234 | unchanged |
+| SSID seen by the Cerbo | UpperPiano2 | UpperPeas2 |
+| Host names used in configs | `192.168.0.208` | **`venus.local`** (mDNS tracks the current IP) |
+
+`venus.local` and `einstein.local` both resolve to the Cerbo's current IP
+(Venus publishes both; the sensor daemon rode the IP change on
+`venus.local` with no edit). If mDNS fails, fall back to the IP in the
+device-inventory table.
+
+Fixed 2026-10-07 (verified end-to-end: Pi-4 journal `mqtt connected:
+rc=Success`; broker probe `N/<portal>/grid/100/Ac/*` updating — grid power
+3062→3052 W across two samples 7 s apart):
+
+- `~/.claude.json` and `~/.config/opencode/opencode.jsonc`: `VICTRON_HOST`
+  → `venus.local`. **Running MCP server processes bake their env at start —
+  every active client must `/mcp reconnect` the `victron-cerbo` server.**
+- Pi 4 `/home/ian/grid-meter-bridge/bridge.env`: `MQTT_HOST` → `venus.local`,
+  service restarted.
+- Defaults in `tools/sunny_check.py`, `tools/restore-ess-config.sh`,
+  `bridge/pi-grid-meter/bridge.env.example`, `deploy/cerbo-mcp{,-ro}.env.example`
+  → `venus.local`.
+
+Still open:
+
+- **Pin the leases on the BE14000** (LuCI → Network → DHCP → Static leases,
+  or `dhcp` `host` sections): `80:9d:65:7b:5a:18`→192.168.0.223,
+  `c0:61:9a:bb:80:c6`→192.168.0.223 (Cerbo eth0, for the cabling below),
+  `dc:a6:32:ba:34:1a`→192.168.0.237. openwrt-mcp denies router writes to
+  this client without an MFA code (`mfa_unlock`), so these are manual
+  until granted. Without pins, the next outage re-shuffles addresses and
+  anything IP-pinned breaks again.
+- **Wire the Cerbo's eth0 to the Flint 2.** The Cerbo is on that AP's WiFi
+  today, and the link showed multi-second blackouts after the swap
+  (EHOSTUNREACH windows from this workstation, the Pi 4 and the Cerbo
+  itself — intermittent, not a static isolation rule). A wired Cerbo takes
+  WiFi roaming out of the ESS control loop; eth0 is unconnected today
+  (`LOWERLAYERDOWN`).
+
 ## Device inventory
 
 | Role | Device | IP/loc | Notes |
 |------|--------|--------|-------|
 | Workstation | this Linux box | LAN | runs MCP, virt-manager, USB/IP client |
-| Cerbo GX | `einstein` | 192.168.0.208 | Venus OS Large 3.80~14, root SSH key in /data |
+| Cerbo GX | `einstein` | 192.168.0.223 (wlan0) | Venus OS Large 3.80~14, root SSH key in /data. Was .208 pre-2026-10-07 (see "Network change — 2026-10-07"). MACs: wlan0 `80:9d:65:7b:5a:18`, eth0 `c0:61:9a:bb:80:c6` (eth0 unconnected) |
 | MultiPlus II | 48/3000/35-32 | (in garage) | S/N HQ23244KZMY, ESS Assistant active |
 | Battery | 3× ECO-Worthy 48V 100Ah (≈300 Ah) | (in garage) | LiFePO4, **parallel** (since 2026-07-20), VE.Can; aggregates as `battery_512`, 3 modules. BMS on CAN (`battery.socketcan_vecan1`) |
 | MPPT (DC) | SmartSolar 150/35 | (in garage) | DC-coupled, on VE.Direct |
+| EV charger | Victron EVCS HQ2541DR24Y | 192.168.0.152 | **13 A plugtop on the downstairs ring main — never raise the GX set current above 13 A** (the 16 A GX max is not wiring-safe here). GX sees it over Modbus-TCP (`com.victronenergy.evcharger.evc_HQ2541DR24Y`). Firmware v2.09 (updated 2026-11-14). **Charge schedule lives in the charger itself** (VictronConnect → EVCS → Settings → Scheduler; its web UI at `http://192.168.0.152` has the same scheduler behind a login). Schedule 1 (2026-11-14): **00:00–05:00 daily, 13 A, enabled** — the EcoFixed EV off-peak window; the charger's SNTP clock reads UTC so the same schedule covers 01:00–06:00 in BST (not yet observed in summer). GX mode = Scheduled charge |
 | Grid meter | Eastron SDM120CT-M | house CU | 9600 8N1, addr 1, CT on L tail |
-| Pi 4 (`grid-meter`, was `3dprinter` before 2026-05-09) | Raspberry Pi 4 | `grid-meter.local` (WiFi); DHCP-reserved to 192.168.0.99 in FritzBox | runs `grid-meter-bridge.service` + USB-RS485 to SDM120 |
+| Pi 4 (`grid-meter`, was `3dprinter` before 2026-05-09) | Raspberry Pi 4 | `grid-meter.local` (WiFi); 192.168.0.237 (DHCP pin on GL-BE14000; was .99 in the FritzBox, pre-2026-10-07); MAC `dc:a6:32:ba:34:1a` | runs `grid-meter-bridge.service` + USB-RS485 to SDM120 |
 | Pi 5 (garage) | Raspberry Pi 5 | 192.168.0.234 | exports MK3-USB-C via USB/IP |
 | MK3-USB-C | Victron VE.Bus interface | (Pi 5 + Multi) | FTDI 0403:6015, S/N HQ2531TYYZU |
 | Win11 VM | libvirt domain `win11` | host KVM | VEConfigure 3 + FTDI driver (CDM21216) |
@@ -76,11 +130,11 @@ Single command set that should all return live values when everything's working:
 
 ```bash
 # 1. Grid meter publishing (should change every 2 s)
-ssh root@192.168.0.208 'tail -3 /var/log/dbus-mqtt-grid/current'
+ssh root@venus.local 'tail -3 /var/log/dbus-mqtt-grid/current'
 # expect: NOT "Waiting 5 seconds for receiving first data..."
 
 # 2. ESS settings sane
-ssh root@192.168.0.208 '
+ssh root@venus.local '
   for s in Hub4Mode AcPowerSetPoint MaxChargePower MaxFeedInPower \
            PreventFeedback BatteryLife/MinimumSocLimit; do
     echo "$s = $(dbus -y com.victronenergy.settings /Settings/CGwacs/$s GetValue)"
@@ -91,7 +145,7 @@ ssh root@192.168.0.208 '
 #         MaxFeedInPower=0, MinSoC=50 on the 2026-05-07 baseline.)
 
 # 3. Multi state
-ssh root@192.168.0.208 '
+ssh root@venus.local '
   echo "State    = $(dbus -y com.victronenergy.vebus.ttyS4 /State GetValue)"
   echo "ActiveIn = $(dbus -y com.victronenergy.vebus.ttyS4 /Ac/ActiveIn/Connected GetValue)"
   echo "SoC      = $(dbus -y com.victronenergy.system /Dc/Battery/Soc GetValue)"
@@ -101,7 +155,7 @@ ssh root@192.168.0.208 '
 
 # 4. MCP grid_status (from this workstation)
 cd /home/ian/Code/victron-cerbo-mcp && \
-  VICTRON_LIVE=1 VICTRON_HOST=192.168.0.208 \
+  VICTRON_LIVE=1 VICTRON_HOST=venus.local \
   CERBO_MQTT_PASSWORD="$(python3 -c "import json; print(json.load(open('/home/ian/.claude.json'))['mcpServers']['victron-cerbo']['env']['CERBO_MQTT_PASSWORD'])")" \
   uv run pytest tests/test_e2e_live.py -k grid_status -v
 ```
@@ -141,7 +195,7 @@ Multi internal (set by ESS Assistant):
 
 **Rule: never export the *battery* to the grid. Store all self-generated
 energy; only feed in the overflow once the battery is at 100 % SoC, then top up
-to full from the grid at day's end for overnight backup.**
+to full from the grid inside the cheap-rate window for overnight backup.**
 
 Current settings (these supersede the 2026-05-07 table where they differ):
 
@@ -152,7 +206,7 @@ Current settings (these supersede the 2026-05-07 table where they differ):
 | `CGwacs/MaxChargePower` | **−1 (no limit)** | store **AC-coupled roof-PV surplus**, not just the DC MPPT. Was 0, which capped AC-side charging so roof surplus spilled to grid instead of the battery |
 | `CGwacs/MaxFeedInPower` | −1 (no limit) | allow the *overflow* to export once the battery is full ("only feed in at 100 %") |
 | `CGwacs/BatteryLife/MinimumSocLimit` | 20 % | reserve floor (was 50) |
-| `CGwacs/BatteryLife/Schedule/Charge/0` | **20:00**, 30 min, →100 %, every day | end-of-day grid top-up for full overnight backup. Set **late** (was 15:00) so solar fills the battery for free first; the schedule then only tops up what solar didn't finish. Start is **seconds since midnight** (72000 = 20:00) |
+| `CGwacs/BatteryLife/Schedule/Charge/0` | **00:00**, 300 min (5 h), →100 %, every day | grid top-up during the EcoFixed EV off-peak window. Was 20:00/30 min — moved 2026-11-14 when the tariff became EcoFixed EV 1 Year (10/26): the ~8 p/kWh night rate applies **00:00–05:00 GMT (01:00–06:00 BST)**, so the top-up runs inside it and the schedule only charges whatever solar didn't. Start is **seconds since midnight** (0 = 00:00, duration 18000 s = 5 h) |
 
 > **Restore:** this exact known-good config is snapshotted in
 > `tools/restore-ess-config.sh` (captured & verified 2026-07-22). Run it to
@@ -174,7 +228,7 @@ own `/Settings/DynamicEss/Mode` (Settings → DynamicESS → Mode → Off). Veri
 both the setting and that it actually stopped controlling:
 
 ```bash
-ssh root@192.168.0.208 'dbus -y com.victronenergy.settings /Settings/DynamicEss/Mode GetValue'  # 0 = off
+ssh root@venus.local 'dbus -y com.victronenergy.settings /Settings/DynamicEss/Mode GetValue'  # 0 = off
 # MCP: metric system_dynamicess_active must read "Off" (not just the mode field)
 ```
 
@@ -199,7 +253,7 @@ of any kind).
 ### Commands used (dbus over SSH, 2026-07-21)
 
 ```bash
-ssh root@192.168.0.208 '
+ssh root@venus.local '
   dbus -y com.victronenergy.settings /Settings/DynamicEss/Mode SetValue 0
   dbus -y com.victronenergy.settings /Settings/CGwacs/MaxChargePower SetValue -- -1
   dbus -y com.victronenergy.settings /Settings/CGwacs/BatteryLife/Schedule/Charge/0/Start SetValue 72000
@@ -257,14 +311,14 @@ in the Multi alone.
 
 ```bash
 # Grid code on the Multi — set by VEConfigure, password-locked after first send
-ssh root@192.168.0.208 'dbus -y com.victronenergy.vebus.ttyS4 /Settings/Devices/0/GridCodeStandard GetValue 2>&1'
+ssh root@venus.local 'dbus -y com.victronenergy.vebus.ttyS4 /Settings/Devices/0/GridCodeStandard GetValue 2>&1'
 
 # Live AC-In state (1 = grid connected through transfer relay; 0 = isolated)
-ssh root@192.168.0.208 'dbus -y com.victronenergy.vebus.ttyS4 /Ac/ActiveIn/Connected GetValue'
+ssh root@venus.local 'dbus -y com.victronenergy.vebus.ttyS4 /Ac/ActiveIn/Connected GetValue'
 
 # AC-In voltage / frequency the Multi sees right now
-ssh root@192.168.0.208 'dbus -y com.victronenergy.vebus.ttyS4 /Ac/ActiveIn/L1/V GetValue'
-ssh root@192.168.0.208 'dbus -y com.victronenergy.vebus.ttyS4 /Ac/ActiveIn/L1/F GetValue'
+ssh root@venus.local 'dbus -y com.victronenergy.vebus.ttyS4 /Ac/ActiveIn/L1/V GetValue'
+ssh root@venus.local 'dbus -y com.victronenergy.vebus.ttyS4 /Ac/ActiveIn/L1/F GetValue'
 ```
 
 ### Tested vs not
@@ -301,8 +355,8 @@ Recovery:
 1. **Release the E-stop** (twist/pull to unlatch).
 2. **Re-close each pack's battery breaker** — they tripped in sequence; close
    them to re-energise the bus.
-3. The Cerbo re-powers and boots (~1–2 min), returning at 192.168.0.208
-   (DHCP-reserved, MAC `80:9d:65:7b:5a:18`).
+3. The Cerbo re-powers and boots (~1–2 min), returning at 192.168.0.223
+   (DHCP-pinned on the GL-BE14000; MACs: wlan0 `80:9d:65:7b:5a:18`, eth0 `c0:61:9a:bb:80:c6`).
 4. The MCP **self-heals** — the bridge supervisor rebuilds the hub automatically
    once the Cerbo answers again; **no manual `/mcp` reconnect needed** (post
    2026-07-20 bridge; older builds get stuck all-null and do need a reconnect).
@@ -310,8 +364,8 @@ Recovery:
 Tell "still booting" apart from "still unpowered":
 
 ```bash
-ping -c2 192.168.0.208 && \
-  (timeout 3 bash -c 'cat </dev/null >/dev/tcp/192.168.0.208/8883' && echo '8883 open')
+ping -c2 192.168.0.223 && \
+  (timeout 3 bash -c 'cat </dev/null >/dev/tcp/192.168.0.223/8883' && echo '8883 open')
 ```
 
 - No reply / no route for **more than ~2 min** = still **unpowered**: the E-stop
@@ -334,8 +388,8 @@ All-clear checklist (verified 2026-07-20 via MCP `list_metrics`, device `battery
 On-Cerbo equivalent (find the battery service first, name may vary):
 
 ```bash
-ssh root@192.168.0.208 'dbus -y | grep battery'   # e.g. com.victronenergy.battery.socketcan_vecan1
-ssh root@192.168.0.208 'dbus -y com.victronenergy.battery.<svc> /System/NrOfModulesOnline GetValue'  # expect 3
+ssh root@venus.local 'dbus -y | grep battery'   # e.g. com.victronenergy.battery.socketcan_vecan1
+ssh root@venus.local 'dbus -y com.victronenergy.battery.<svc> /System/NrOfModulesOnline GetValue'  # expect 3
 ```
 
 **Aggregate cell delta after paralleling — don't misread it.** With 3
@@ -353,11 +407,11 @@ ssh ian@grid-meter.local 'sudo systemctl restart grid-meter-bridge.service'
 ssh ian@grid-meter.local 'sudo journalctl -u grid-meter-bridge -n 20 --no-pager'
 ```
 
-If `grid-meter.local` doesn't resolve (mDNS broken / avahi off), locate it via the FritzBox:
+If `grid-meter.local` doesn't resolve (mDNS broken / avahi off), get its DHCP lease from the GL-BE14000 (192.168.0.1):
 
 ```bash
-nslookup grid-meter.fritz.box 192.168.0.1   # was 3dprinter.fritz.box pre-2026-05-09
-# DHCP reservation: dc:a6:32:ba:34:1a → 192.168.0.99
+ssh root@192.168.0.1 cat /tmp/dhcp.leases
+# MAC to expect: dc:a6:32:ba:34:1a → 192.168.0.237 (was .99 in the FritzBox, pre-2026-10-07)
 ```
 
 Common cause: hourly `killall python` cron killed it. We removed the offending crontab entry on 2026-05-07; if it ever returns, check root's crontab on the Pi 4:
@@ -370,10 +424,16 @@ ssh ian@grid-meter.local 'sudo crontab -l'
 
 ### Bridge auth fails with `rc=Not authorized` (after Cerbo password change)
 
-The bridge connects to the Cerbo broker on 192.168.0.208:8883/TLS with
+The bridge connects to the Cerbo broker on 192.168.0.223:8883/TLS with
 username `pi-bridge` and **the Cerbo Remote Console password** as the
 MQTT password. There is no separate "MQTT account" — the Cerbo broker
 just accepts any non-empty username + the Remote Console password.
+
+Gotcha: on the Cerbo the password lives hashed in
+`/data/conf/vncpassword.txt` (bcrypt, `$2a$`), **not** in
+`/data/conf/mqtt_password.txt` — that file is a different secret and its
+content is rejected by the broker. To test a candidate without printing
+it: `mosquitto_sub -h venus.local -p 8883 -u victron_mqtt -P "$PW" -t '#' -C 1 --insecure` (TLS; `--insecure` in case the broker cert doesn't cover the mDNS name).
 
 So whenever the Cerbo Remote Console password is rotated (e.g. when you
 enable root SSH for the first time and Venus forces a new password),
@@ -414,7 +474,7 @@ Fix in **three** places after a password change:
 After step 1, verify the chain came back:
 
 ```bash
-ssh root@192.168.0.208 'dbus -y | grep grid'
+ssh root@venus.local 'dbus -y | grep grid'
 # expect: com.victronenergy.grid.mqtt_grid_100
 ```
 
@@ -425,8 +485,8 @@ the driver isn't getting MQTT data from the Pi 4. Fix the Pi 4 first
 (above), then:
 
 ```bash
-ssh root@192.168.0.208 'svc -t /service/dbus-mqtt-grid'   # restart
-ssh root@192.168.0.208 'tail -20 /var/log/dbus-mqtt-grid/current'
+ssh root@venus.local 'svc -t /service/dbus-mqtt-grid'   # restart
+ssh root@venus.local 'tail -20 /var/log/dbus-mqtt-grid/current'
 ```
 
 ### USB/IP chain to Win11 VM broken
@@ -461,7 +521,7 @@ If the key is gone:
 ```bash
 # at the Cerbo Remote Console: Settings → General → Set root password
 # then:
-ssh-copy-id -i ~/.ssh/id_ed25519.pub root@192.168.0.208
+ssh-copy-id -i ~/.ssh/id_ed25519.pub root@venus.local
 ```
 
 If the GUI Superuser unlock is lost, follow the procedure in
@@ -511,7 +571,7 @@ VEConfigure 3 in the Win11 VM, with USB/IP attached.
 > and the Multi can be left half-flashed. Before clicking Send:
 >
 > - Plug the Pi 5 into a USB power bank (verified survives the outage).
-> - Switch the usbip session onto the Pi 5's wlan0 IP (via UpperPiano2),
+> - Switch the usbip session onto the Pi 5's wlan0 IP (UpperPeas2 / UpperPeas5 — the Flint 2 SSIDs since 2026-10-07; was UpperPiano2),
 >   not eth0 via the garage router. Re-bind on Pi 5
 >   (`usbip bind -b 3-1`), re-attach on host
 >   (`sudo usbip attach -r <wlan-ip> -b 3-1`), then
@@ -540,7 +600,7 @@ VEConfigure 3 in the Win11 VM, with USB/IP attached.
 7. Send settings → modified → OK (with battery-backup checks above)
 8. Re-apply hardening on the Cerbo:
    ```bash
-   ssh root@192.168.0.208 '
+   ssh root@venus.local '
      dbus -y com.victronenergy.settings /Settings/CGwacs/MaxChargePower SetValue 0
      dbus -y com.victronenergy.settings /Settings/CGwacs/MaxFeedInPower SetValue 0
      dbus -y com.victronenergy.settings /Settings/CGwacs/PreventFeedback SetValue 1
@@ -558,7 +618,7 @@ If `grid_status` returns `found=false`:
 Check from Cerbo:
 
 ```bash
-ssh root@192.168.0.208 'dbus -y | grep grid'
+ssh root@venus.local 'dbus -y | grep grid'
 # expect: com.victronenergy.grid.mqtt_grid_100
 ```
 
@@ -624,7 +684,7 @@ If missing, see "dbus-mqtt-grid driver" recovery above.
 |---|---|
 | `~/bin/mk3-attach.sh` | One-shot USB/IP chain rebuild |
 | `~/Code/victron-cerbo-mcp/` | This MCP + bridge code |
-| `~/Code/victron-cerbo-mcp/.agents/` | Antigravity (`agy`) project-scoped MCP config & plugin definition |
+| ~~`~/Code/victron-cerbo-mcp/.agents/`~~ | Was Antigravity (`agy`) project-scoped MCP config & plugin definition; removed 2026-11-14 |
 | `~/Code/victron-cerbo-mcp/plasma-applet-victroncerbo/` | Native KDE Plasma 6 desktop and panel widget (`org.kde.plasma.victroncerbo`) |
 | `~/Code/victron-cerbo-mcp/src/victron_cerbo_mcp/sensor_daemon.py` | Sensor daemon updating `/dev/shm/victron_sensors.json` & HTTP `127.0.0.1:8766` |
 | `~/Code/victron-cerbo-mcp/src/victron_cerbo_mcp/sensor_cli.py` | Quick CLI sensor telemetry status checker (`victron-sensor-status`) |

@@ -400,6 +400,83 @@ and not a per-pack imbalance**. Each pack balances itself; the pack-to-pack
 figure will NOT shrink to a single pack's ~15 mV. The real signal is the BMS
 `CellImbalance` alarm, not the raw min/max delta.
 
+### Cerbo broker (flashmq) wedged — MCP "bridge offline", PV/grid read 0 midday
+
+Seen 2026-11-20: solar read 0 W at midday. The chain that actually failed:
+
+1. **`192.168.0.180` is this workstation** (which also runs a local iSpindle
+   HTTP proxy — don't confuse the two). The flashmq log at 12:35 UTC showed
+   logins for the workstation's MQTT clients (username `victron_mqtt`, the
+   default when `VICTRON_USERNAME` isn't set in `~/.claude.json`)
+   **succeeding and then being denied at subscribe time** by the broker's
+   dbus-plugin ACL (`User 'victron_mqtt' access denied`). The hub, the sensor
+   daemon and stale `victron-cerbo-mcp` server processes from other sessions
+   all retried seconds-apart, so their sessions accumulated as zombie
+   TLS connections (~0.37 MB RSS each, pre-MQTT-CONNECT for some, so
+   keepalive and `expire_sessions_after_seconds` don't reap them).
+2. When enough accumulate, **flashmq fails new TLS accepts** with
+   `Problem accepting SSL socket: malloc failure`. System-wide memory is NOT
+   the issue (`free -m`: 370 MB available, no OOM) — the failure is inside
+   flashmq's own heap.
+3. Downstream of the broker: Pi-4 bridge logs `publish enqueue failed`
+   (grid **and** pv both; it publishes both), the Cerbo's
+   `dbus-mqtt-grid` / `dbus-mqtt-pv` drivers log `Waiting since 60 seconds`
+   then `Driver stopped. Timeout of 60 seconds exceeded` and restart, the ESS
+   loses its grid meter, VRM monitoring dies, and the MCP bridge reports
+   **"bridge is offline or reconnecting (Cerbo MQTT link down/stale)"**.
+
+Diagnosis (all on the Cerbo):
+
+```bash
+ssh root@venus.local '
+  grep -c "malloc failure" /var/log/flashmq/current
+  netstat -tn | grep ":8883" | grep ESTAB | awk "{print \$5}" | cut -d: -f1 | sort | uniq -c | sort -rn | head -n 5
+  grep VmRSS /proc/$(pidof flashmq)/status; free -m; ps aux | awk "{print \$6/1024 \" MB\", \$11}" | sort -rn | head -n 8
+'
+# One IP holding hundreds of ESTAB 8883 connections = the leak is live.
+```
+
+What does NOT fix it (tried 2026-11-20): restarting flashmq (`svc -t
+/service/flashmq`), restarting `venus-access`, restarting in the other order.
+The dbus-plugin's deny state survives all of them — the workstation's clients
+re-storm and re-wedge the broker within minutes.
+
+**Fix that worked: reboot the Cerbo GX** (`ssh root@venus.local 'sync; reboot'`,
+~90 s). After boot: logins succeed, subscribers are granted, the drivers, Pi
+bridge and sensor daemon reconnect on their own, `/dev/shm/victron_sensors.json`
+goes live again within ~2 min. Side effects seen: none beyond the expected
+boot flurry (MultiPlus resumed discharging for the running EV session, no bulk
+charge surge in the event). If the workstation-side storm resumes anyway,
+`ss -tnp | grep 8883` on the workstation identifies the retrying processes —
+stale `victron-cerbo-mcp` server processes from closed sessions accumulate;
+killing those is safe.
+
+**Aftermath, same incident:** with the broker down the ESS ran on stale
+assumptions and `Hub4Mode` was found **1 (phase compensation enabled)** instead
+of the locked-in 2 — restored to 2 over dbus. Who wrote the change is unknown
+(no settings audit on Venus); if it reverts, suspect a UI change during an
+outage. Also the EVCS charger mode found back at Manual with an active charge
+outside the 00:00–05:00 window (mode had been set Scheduled on 2026-11-14).
+The schedule itself lives in the charger and was not re-read after the
+outage — mode Manual only deactivates it, it doesn't erase it, but verify
+in VictronConnect before trusting the window resumes when mode returns to
+Scheduled.
+
+**Still open:**
+
+- What flipped the plugin's remote-subscriber policy at ~12:35 UTC on
+  2026-11-20. `/Settings/Services/MqttLocal` = 1 (unchanged), no ACL entries
+  in `/data/conf/settings.xml`, no user names anywhere in localsettings —
+  the decision lives inside the dbus plugin/venus-access state, and this is
+  Venus **v3.90-beta14**, so a firmware bug is plausible. If it recurs
+  without any config change: reboot the GX first, then look at the beta's
+  MQTT plugin; moving off the beta when 3.90 goes stable is the longer-term
+  cure.
+- The multiple stale `victron-cerbo-mcp` server processes on the workstation
+  (from closed Claude/desktop sessions) each hold MQTT connections and retry
+  independently — worth killing orphaned ones; the real leak in the hub's
+  retry path is unfixed.
+
 ### Pi 4 grid bridge stopped publishing
 
 ```bash

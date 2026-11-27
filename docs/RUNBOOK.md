@@ -468,14 +468,43 @@ Scheduled.
   2026-11-20. `/Settings/Services/MqttLocal` = 1 (unchanged), no ACL entries
   in `/data/conf/settings.xml`, no user names anywhere in localsettings —
   the decision lives inside the dbus plugin/venus-access state, and this is
-  Venus **v3.90-beta14**, so a firmware bug is plausible. If it recurs
-  without any config change: reboot the GX first, then look at the beta's
-  MQTT plugin; moving off the beta when 3.90 goes stable is the longer-term
-  cure.
+  Venus **v3.90-beta15** now (auto-updated from beta14 overnight 2026-11-26),
+  so a firmware bug is plausible. If it recurs without any config change:
+  reboot the GX first, then look at the beta's MQTT plugin; moving off the
+  beta when 3.90 goes stable is the longer-term cure.
 - The multiple stale `victron-cerbo-mcp` server processes on the workstation
   (from closed Claude/desktop sessions) each hold MQTT connections and retry
   independently — worth killing orphaned ones; the real leak in the hub's
   retry path is unfixed.
+
+### ESS scheduled-charge window interrupted by grid-meter dropouts
+
+2026-11-27: the 00:00–05:00 battery top-up charged only ~1.65 kWh of a
+~5.5 kWh deficit (bank left at ~75 %). Not the beta upgrade, not a settings
+block — the chain, with broker-log evidence:
+
+1. The Cerbo↔Pi-4 wifi link stalls ~45–60 s (flashmq: `Keep-alive expired`,
+   last activity 46 s / 50 s, at 03:00:47 and 04:03:42). This is the
+   documented wifi-blackout issue (see "Still open" in the network change).
+2. The Pi bridge's session dies → `dbus-mqtt-grid` times out after 60 s,
+   restarts ("Grid meter @ ... disappeared" as far as hub4control is
+   concerned), and the com.victronenergy.grid dbus service vanishes for
+   ~40–90 s.
+3. hub4control **exits when its required grid meter disappears** and
+   restarts itself (`/var/log/hub4control`: "Grid meter ... disappeared" →
+   "*** starting hub4control ***"). It bounced self-restarts during the
+   window (00:17 and 04:03), resetting the scheduled-charge state machine
+   mid-charge; between restarts the schedule never ran at full rate.
+4. `CGwacs/BatteryLife/SocLimit = 65` is the BatteryLife *dynamic* limit
+   tracking the missed schedules — an artifact, not the blocker.
+
+Mitigation deployed 2026-11-27: bridge `MQTT_KEEPALIVE_S=180` (survives
+~4 min of link stall; the wifi blackouts observed were 45–60 s). The
+permanent fix is the same item from the network change: **eth0 cable from
+the Cerbo to the router** so the wifi is out of the ESS control loop.
+Verify no further "disappeared" events in `/var/log/hub4control/current` /
+`/var/log/dbus-mqtt-grid/current` and a full-window top-up (SoC 100 % by
+05:00) afterwards.
 
 ### Pi 4 grid bridge stopped publishing
 
